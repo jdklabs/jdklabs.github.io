@@ -165,7 +165,13 @@ async function launch(){
             titleConfirmHeld=!!confirm;
             if(!confirm) releaseConfirm=false;
             if(playing){
-                const lx=pad?.horizontal||key('ArrowRight')-key('ArrowLeft');
+                // Set insertion order preserves the latest physical press through key repeat.
+                let keyboardX=0;
+                for(const code of keys){
+                    if(code==='ArrowLeft') keyboardX=-1;
+                    if(code==='ArrowRight') keyboardX=1;
+                }
+                const lx=pad?.horizontal||keyboardX;
                 const ly=pad?.vertical||key('ArrowDown')-key('ArrowUp');
                 api.sr_tvos_set_controls(!!pad,-lx,Math.max(pad?.throttle??0,key('ArrowUp')),
                     Math.max(pad?.brake??0,key('ArrowDown')),confirm&&!releaseConfirm,
