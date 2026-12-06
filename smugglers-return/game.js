@@ -16,6 +16,7 @@ function readController(pad) {
     const direction = raw && hat >= -1 && hat <= 1 ? Math.round((hat + 1) * 3.5) : -1;
     return {
         index: pad.index,
+        songDirection: Number(pressed(5)) - Number(pressed(4)),
         confirm: pressed(raw ? 1 : 0), back: pressed(raw ? 2 : 1),
         reset: pressed(raw ? 0 : 2), menu: pressed(3), pause: pressed(9),
         throttle: trigger(7, 4), brake: trigger(6, 3),
@@ -41,6 +42,7 @@ function dualSenseInput(reportId, data) {
     };
     const face = bytes[simple ? 4 : 7], hat = face & 15;
     return {
+        songDirection: Number(!!(bytes[simple ? 5 : 8] & 2)) - Number(!!(bytes[simple ? 5 : 8] & 1)),
         index: 'dualsense-hid', confirm: !!(face & 32), back: !!(face & 64),
         reset: !!(face & 16), menu: !!(face & 128), pause: !!(bytes[simple ? 5 : 8] & 32),
         brake: bytes[simple ? 7 : 4] / 255, throttle: bytes[simple ? 8 : 5] / 255,
@@ -70,7 +72,7 @@ function connectDualSense(button) {
         try {
             selected.addEventListener('inputreport', receive);
             if (!selected.opened) await selected.open();
-            if (device === selected && !input) button.textContent = 'Press Cross on DualSense';
+            if (device === selected && !input) button.textContent = 'Press ⊗ on DualSense';
         } catch {
             if (device === selected) {
                 device = null;
@@ -105,15 +107,19 @@ async function launch(){
     const {instance}=await WebAssembly.instantiateStreaming(fetch('./game.wasm'));
     const api=instance.exports;
     api.web_start();
-    const render=renderer(document.querySelector('canvas'),api);
+    const render=await renderer(document.querySelector('canvas'),api);
     const title=document.querySelector('main'), button=document.querySelector('button'), hud=document.querySelector('pre');
     const hidController=connectDualSense(document.querySelector('#connect-dualsense'));
-    const text=api.web_buffer(4096), pcm=api.web_buffer(4096*4);
+    const text=api.web_buffer(4096), pcm=api.web_buffer(4096*6*2);
     const decoder=new TextDecoder(), keys=new Set();
+    let channels=2;
     let audio, scheduled=0, playing=false, releaseConfirm=false, last=0, padIndex=null;
-    let titleConfirmHeld=false;
+    let titleConfirmHeld=false, previousSong=0;
     function unlockAudio(){
         audio??=new AudioContext();
+        const available=audio.destination.maxChannelCount;
+        channels=available>=6?6:available===1?1:2;
+        if(available>0 && audio.destination.channelCount!==channels) audio.destination.channelCount=channels;
         if(audio.state==='suspended') audio.resume().catch(()=>{});
     }
     function sound(){
@@ -121,12 +127,12 @@ async function launch(){
         scheduled=Math.max(scheduled,audio.currentTime);
         while(scheduled<audio.currentTime+.12){
             const frames=4096;
-            api.sr_tvos_render_audio(pcm,frames,2);
-            const samples=new Int16Array(api.memory.buffer,pcm,frames*2);
-            const buffer=audio.createBuffer(2,frames,48000);
-            for(let c=0;c<2;c++){
+            api.sr_tvos_render_audio(pcm,frames,channels);
+            const samples=new Int16Array(api.memory.buffer,pcm,frames*channels);
+            const buffer=audio.createBuffer(channels,frames,48000);
+            for(let c=0;c<channels;c++){
                 const channel=buffer.getChannelData(c);
-                for(let i=0;i<frames;i++) channel[i]=samples[i*2+c]/32768;
+                for(let i=0;i<frames;i++) channel[i]=samples[i*channels+c]/32768;
             }
             const source=audio.createBufferSource();
             source.buffer=buffer;source.connect(audio.destination);source.start(scheduled);
@@ -136,7 +142,7 @@ async function launch(){
     function start(){
         playing=true;releaseConfirm=true;title.hidden=true;hud.hidden=false;
     }
-    button.disabled=false;button.textContent='Start · A / Cross / Enter';
+    button.disabled=false;button.textContent='Start · A / ⊗ / Enter';
     button.onclick=()=>{unlockAudio();start();};
     addEventListener('pointerdown',unlockAudio);
     addEventListener('keydown',e=>{
@@ -164,6 +170,9 @@ async function launch(){
             if(!playing && confirm && !titleConfirmHeld){start();unlockAudio();}
             titleConfirmHeld=!!confirm;
             if(!confirm) releaseConfirm=false;
+            const song=pad?.songDirection || key('BracketRight')-key('BracketLeft');
+            if(playing && song && song!==previousSong) api.sr_tvos_song(song);
+            previousSong=song;
             if(playing){
                 // Set insertion order preserves the latest physical press through key repeat.
                 let keyboardX=0;
