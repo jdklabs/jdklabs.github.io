@@ -9,48 +9,25 @@ const identity = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1];
 export async function renderer(canvas, api) {
     const gl = canvas.getContext('webgl2',{alpha:false});
     if (!gl) throw Error('WebGL 2 is required to play.');
-    const response=await fetch('./world-styles.glsl');
-    if (!response.ok) throw Error('Cannot load world materials');
-    const materials=await response.text();
     const program=gl.createProgram();
     const vertex=`#version 300 es
         layout(location=0) in vec3 position; layout(location=1) in vec4 color;
         layout(location=2) in vec3 normal; layout(location=3) in float material;
-        uniform mat4 camera; uniform vec3 eye; uniform int pass;
-        out vec4 tint; out vec3 n,world; out float kind; out vec2 wet;
+        uniform mat4 camera;
+        out vec4 tint; out vec3 n; out float kind;
         void main(){
-            tint=color; n=normal; world=position; kind=material;
-            wet=vec2(material==3.0?1.0:0.0,material==4.0?1.0:0.0);
-            vec3 point=position;
-            if(pass==2) point+=normal*clamp(distance(point,eye)*0.0019,0.018,0.11);
-            if(pass==3){
-                vec2 xy=vec2((gl_VertexID<<1)&2,gl_VertexID&2)*2.0-1.0;
-                vec4 dest=inverse(camera)*vec4(xy,0.8,1.0);
-                world=dest.xyz/dest.w-eye; gl_Position=vec4(xy,1,1);
-            } else gl_Position=camera*vec4(point,1);
+            tint=color; n=normal; kind=material;
+            gl_Position=camera*vec4(position,1);
         }`;
     const fragment=`#version 300 es
         precision highp float; precision highp int;
-        in vec4 tint; in vec3 n,world; in float kind; in vec2 wet;
-        uniform vec3 eye; uniform int style,pass; uniform float time;
+        in vec4 tint; in vec3 n; in float kind;
+        uniform int pass;
         out vec4 pixel;
-        #define PRISM_ATAN2 atan
-        ${materials}
         void main(){
             if(pass==1){pixel=tint;return;}
-            if(pass==2){pixel=vec4(displayColor(vec3(0.013,0.012,0.028)),1);return;}
-            if(pass==3){pixel=vec4(illustratedSky(style,normalize(world),time),1);return;}
-            if(kind < -1.5){pixel=vec4(displayColor(tint.rgb),1);return;}
+            if(kind < -1.5){pixel=vec4(max(1.055*pow(max(tint.rgb,vec3(0)),vec3(1.0/2.4))-0.055,vec3(0)),1);return;}
             vec3 normal=normalize(n);
-            if(style!=0){
-                vec3 paint=illustratedSurface(style,tint.rgb,kind,normal,eye-world,world,time);
-                float coverage=wet.x+wet.y;
-                if(coverage>0.0){
-                    vec3 liquid=illustratedWater(style,world,wet.y/coverage,time);
-                    paint=mix(paint,liquid,0.78*coverage);
-                }
-                pixel=vec4(paint,1);return;
-            }
             float lighting=0.55+0.45*max(dot(normal,normalize(vec3(0.35,0.8,0.45))),0.0);
             pixel=vec4(tint.rgb*lighting,1);
         }`;
@@ -64,8 +41,7 @@ export async function renderer(canvas, api) {
     if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
     gl.useProgram(program);
     const uniform=name=>gl.getUniformLocation(program,name);
-    const matrix=uniform('camera'), pass=uniform('pass'), worldStyle=uniform('style');
-    const eyeUniform=uniform('eye'), timeUniform=uniform('time');
+    const matrix=uniform('camera'), pass=uniform('pass');
     const buffer=()=>({id:gl.createBuffer(),count:0});
     function upload(buf,data,stride=10) {
         gl.bindBuffer(gl.ARRAY_BUFFER,buf.id);
@@ -97,9 +73,9 @@ export async function renderer(canvas, api) {
     }
     const terrain=buffer(), scenery=buffer(), vehicles=buffer(), goal=buffer();
     let previousCell='';
-    function landscape(x,z,style) {
+    function landscape(x,z) {
         const cx=Math.round(x/64)*64, cz=Math.round(z/64)*64;
-        const cell=[cx,cz,api.sr_tvos_terrain_key(),style===2].join('/');
+        const cell=[cx,cz,api.sr_tvos_terrain_key()].join('/');
         if(cell===previousCell) return;
         previousCell=cell;
         const points=[], mesh=[], radius=32, step=8, stride=2*radius+1;
@@ -117,7 +93,7 @@ export async function renderer(canvas, api) {
             }
         }
         upload(terrain,mesh);
-        const ptr=api.sr_scenery_mesh(cx,cz,style,counts);
+        const ptr=api.sr_scenery_mesh(cx,cz,counts);
         upload(scenery,floats(ptr,countAt(counts)*10));
     }
     const view=api.web_buffer(api.web_chase_view_size());
@@ -141,22 +117,10 @@ export async function renderer(canvas, api) {
         gl.uniformMatrix4fv(matrix,false,camera);
         gl.clearColor(.58,.76,.84,1); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
         gl.enable(gl.DEPTH_TEST);
-        const style=api.sr_world_style();
-        gl.uniform1i(worldStyle,style);
-        gl.uniform3fv(eyeUniform,eye);
-        gl.uniform1f(timeUniform,performance.now()/1000);
         gl.uniform1i(pass,0);
-        landscape(x,z,style); draw(terrain); draw(scenery);
-        const ptr=api.sr_scene_mesh(counts,counts+4);
+        landscape(x,z); draw(terrain); draw(scenery);
+        const ptr=api.sr_scene_mesh(counts);
         upload(vehicles,floats(ptr,countAt(counts)*10)); draw(vehicles);
-        if(style===2){
-            gl.uniform1i(pass,2);gl.enable(gl.CULL_FACE);gl.cullFace(gl.FRONT);
-            draw(vehicles,false,countAt(counts+4));gl.disable(gl.CULL_FACE);
-        }
-        if(style){
-            gl.uniform1i(pass,3);gl.depthFunc(gl.LEQUAL); gl.depthMask(false);
-            gl.drawArrays(gl.TRIANGLES,0,3);gl.depthMask(true);gl.depthFunc(gl.LESS);
-        }
         gl.uniform1i(pass,1);
         floats(basis,6).set([...right,...vertical]);
         const n=api.sr_tvos_cargo_geometry(basis,basis+12,geometry,2048);
