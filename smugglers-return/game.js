@@ -104,7 +104,25 @@ function connectDualSense(button) {
 }
 
 async function launch(){
-    const {instance}=await WebAssembly.instantiateStreaming(fetch('./game.wasm'));
+    const utf8=new TextDecoder();
+    const preferenceKey=(ptr,len)=>'ditch.'+utf8.decode(new Uint8Array(instance.exports.memory.buffer,ptr,len));
+    const sessionPreferences=new Map();
+    const {instance}=await WebAssembly.instantiateStreaming(fetch('./game.wasm'), {env:{
+        sr_read_preference(ptr,len) {
+            const key=preferenceKey(ptr,len);
+            if(sessionPreferences.has(key)) return sessionPreferences.get(key);
+            try {
+                const raw=localStorage.getItem(key);
+                if(raw!==null && /^-?\d+$/.test(raw)) return Number(raw);
+            } catch { /* Storage may be disabled by the browser. */ }
+            return -2147483648;
+        },
+        sr_write_preference(ptr,len,value) {
+            const key=preferenceKey(ptr,len);
+            sessionPreferences.set(key,value);
+            try { localStorage.setItem(key,String(value)); } catch { /* Retain the session value. */ }
+        }
+    }});
     const api=instance.exports;
     api.web_start();
     const render=await renderer(document.querySelector('canvas'),api);
@@ -113,6 +131,7 @@ async function launch(){
     const text=api.web_buffer(4096), pcm=api.web_buffer(4096*6*2);
     const decoder=new TextDecoder(), keys=new Set();
     let channels=2;
+    let lastHudLabel;
     let audio, scheduled=0, playing=false, releaseConfirm=false, last=0, padIndex=null;
     let titleConfirmHeld=false, previousSong=0;
     function unlockAudio(){
@@ -192,7 +211,15 @@ async function launch(){
                 render();
                 const bytes=new Uint8Array(api.memory.buffer,text,4096);
                 const label=decoder.decode(bytes.subarray(0,bytes.indexOf(0)));
-                if(hud.textContent!==label) hud.textContent=label;
+                if(lastHudLabel!==label) {
+                    lastHudLabel=label;
+                    const carrier=/\[([^\]]+)\]/.exec(label);
+                    if(carrier) {
+                        const highlight=document.createElement('u');
+                        highlight.textContent=carrier[1];
+                        hud.replaceChildren(label.slice(0,carrier.index),highlight,label.slice(carrier.index+carrier[0].length));
+                    } else hud.textContent=label;
+                }
                 hud.hidden=!label;
                 hud.classList.toggle('menu',!!menu);
                 sound();
