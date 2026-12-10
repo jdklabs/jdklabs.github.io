@@ -213,12 +213,20 @@ async function launch(){
                 const label=decoder.decode(bytes.subarray(0,bytes.indexOf(0)));
                 if(lastHudLabel!==label) {
                     lastHudLabel=label;
-                    const carrier=/\[([^\]]+)\]/.exec(label);
+                    const context = menu && /\n\n(Map [^\n]+)$/.exec(label);
+                    const body = context ? label.slice(0,context.index) : label;
+                    const carrier=/\[([^\]]+)\]/.exec(body);
                     if(carrier) {
                         const highlight=document.createElement('u');
                         highlight.textContent=carrier[1];
-                        hud.replaceChildren(label.slice(0,carrier.index),highlight,label.slice(carrier.index+carrier[0].length));
-                    } else hud.textContent=label;
+                        hud.replaceChildren(body.slice(0,carrier.index),highlight,body.slice(carrier.index+carrier[0].length));
+                    } else hud.textContent=body;
+                    if(context) {
+                        const footer=document.createElement('small');
+                        footer.textContent=context[1];
+                        footer.style.opacity='0.72';
+                        hud.append('\n\n',footer);
+                    }
                 }
                 hud.hidden=!label;
                 hud.classList.toggle('menu',!!menu);
